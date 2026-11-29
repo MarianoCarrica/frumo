@@ -4,6 +4,8 @@
 A free, open-source, read-only CLI that runs on your own machine. Built for PostHog, not affiliated.
 Website and waitlist: [frumo.marianoventures.com](https://frumo.marianoventures.com/?ref=github)
 
+**In the browser (no install):** paste a month of PostHog event counts into [the usage audit page](https://frumo.marianoventures.com/posthog-usage-audit?ref=github) and see where the money goes. It runs in your browser tab; nothing is uploaded.
+
 > **Unofficial. Not affiliated with or endorsed by PostHog Inc. Works with PostHog Cloud (US/EU) and self-hosted PostHog.**
 > "PostHog" is used only to describe compatibility. frumo is an independent project.
 
