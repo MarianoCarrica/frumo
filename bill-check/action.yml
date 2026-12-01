@@ -1,0 +1,78 @@
+# Frumo PostHog bill check: runs the published frumo-cli (read-only) on a schedule and compares
+# PostHog's projection for the billing period (or frumo's 30-day run-rate estimate) to a monthly
+# budget you set. See docs/github-action.md.
+#
+# Security rules for this file (enforced by test/bill-check.test.ts):
+# - inputs reach the shell only through `env:`; no `${{ inputs.* }}` inside any `run:` block;
+# - frumo-version is validated as plain x.y.z before it is used; its default must equal
+#   SUPPORTED_FRUMO_VERSION in check.mjs (the published npm release, not package.json);
+# - the PostHog key is read by frumo-cli from FRUMO_API_KEY (or the legacy HOGPOST_API_KEY), which
+#   the caller sets from a secret. It is never passed as an argument and never printed.
+name: Frumo PostHog bill check
+description: Weekly read-only check of your PostHog bill against a budget, using the open-source frumo-cli. Unofficial; not affiliated with PostHog Inc.
+author: Mariano Ventures
+branding:
+  icon: dollar-sign
+  color: orange
+
+inputs:
+  budget-usd:
+    description: Monthly budget in US dollars (a positive number, e.g. 1500).
+    required: true
+  project-id:
+    description: Numeric PostHog project ID (Project settings → Project ID).
+    required: true
+  host:
+    description: PostHog host, e.g. https://eu.posthog.com or your self-hosted https URL. frumo-cli checks it (http:// only for local hosts); a host it refuses stops the run with exit code 2. Empty means frumo's default (US Cloud).
+    required: false
+    default: ''
+  frumo-version:
+    description: Exact frumo-cli version to run from npm (x.y.z). Pinned so a new release never changes your check silently.
+    required: false
+    default: '0.2.0'
+  fail-on-over-budget:
+    description: Fail the job when the bill is over budget (true or false).
+    required: false
+    default: 'true'
+  warn-at-percent:
+    description: Warn when the total reaches this percentage of the budget (1-100). Empty means the default, 80.
+    required: false
+  fail-on-unknown:
+    description: Fail the job when the status is unknown, i.e. the bill could not be checked (frumo-cli failed at run time, for example a network or PostHog API error; no usable report; or a partial estimate under budget). false only warns and the job passes. Setup errors (a bad input, a missing key, or frumo-cli refusing its settings with exit code 2) always fail the run (true or false).
+    required: false
+    default: 'true'
+
+outputs:
+  total-usd:
+    description: Total used for the check, with 2 decimals. PostHog's projection for the billing period when available, else frumo's 30-day run-rate estimate at list prices (the known part only when partial is true). Empty when there is no number.
+    value: ${{ steps.check.outputs.total-usd }}
+  budget-usd:
+    description: The budget the total was compared to, with 2 decimals.
+    value: ${{ steps.check.outputs.budget-usd }}
+  status:
+    description: ok, warn, over or unknown.
+    value: ${{ steps.check.outputs.status }}
+  scope:
+    description: What total-usd covers. org for the whole organisation; project for this project only (the key has no billing:read, so the organisation's bill may be higher). Empty when unknown.
+    value: ${{ steps.check.outputs.scope }}
+  partial:
+    description: true when frumo's estimate leaves out products it could not price (counted as $0), so the bill may be higher; else false.
+    value: ${{ steps.check.outputs.partial }}
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        BILL_CHECK_BUDGET_USD: ${{ inputs.budget-usd }}
+        BILL_CHECK_PROJECT_ID: ${{ inputs.project-id }}
+        BILL_CHECK_HOST: ${{ inputs.host }}
+        BILL_CHECK_FRUMO_VERSION: ${{ inputs.frumo-version }}
+        BILL_CHECK_FAIL_ON_OVER_BUDGET: ${{ inputs.fail-on-over-budget }}
+        BILL_CHECK_WARN_AT_PERCENT: ${{ inputs.warn-at-percent }}
+        BILL_CHECK_FAIL_ON_UNKNOWN: ${{ inputs.fail-on-unknown }}
+      # Validates the inputs (`node check.mjs --validate`), runs
+      # `npx --yes frumo-cli@<version> --project=<id> --json > report` in a fresh temp directory,
+      # then `node check.mjs <report>`. Read bill-check/run.sh for every command it runs.
+      run: bash "$GITHUB_ACTION_PATH/run.sh"
