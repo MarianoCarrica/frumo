@@ -68,7 +68,6 @@ The demo data is a **fictional** company ("Tidebrook", hosts under the reserved 
 - [How the estimates are calculated](#how-the-estimates-are-calculated)
 - [Pricing source](#pricing-source)
 - [Sentry (preview)](#sentry-preview)
-- [Weekly bill check in GitHub Actions](#weekly-bill-check-in-github-actions)
 - [Privacy and security](#privacy-and-security)
 - [CLI reference](#cli-reference)
 - [Development](#development)
@@ -364,10 +363,6 @@ The client-keys endpoint also returns DSNs and the public/secret key. frumo keep
 The table lives in `SENTRY_PUBLIC_PRICING` in [`src/pricing/public-pricing.ts`](src/pricing/public-pricing.ts). `--json` prints the `frumo.sentry-report/v1` shape in [`src/sentry/model.ts`](src/sentry/model.ts); `--save-snapshot` writes a `frumo.sentry-snapshot/v1` file you can re-run with `frumo sentry --from`. There is no HTML report for Sentry yet.
 
 The demo is a **fictional** organization ("Tidebrook" again, with invented projects, issues and counts). No real Sentry account or event data is used.
-
-## Weekly bill check in GitHub Actions
-
-`bill-check/` is a small GitHub Action that runs frumo-cli once a week with a read-only key from a repository secret, compares this month's PostHog bill to a budget you set, and writes `ok`, `warn` or `over` to the job summary (it fails the run when you're over budget). It uses PostHog's own projection when your key can read billing, otherwise frumo's list-price estimate. Setup and a copy-paste workflow: [docs/github-action.md](docs/github-action.md).
 
 ## Privacy and security
 
