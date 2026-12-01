@@ -1,0 +1,65 @@
+# Frumo PostHog bill check: runs the published frumo-cli (read-only) on a schedule and compares
+# this month's PostHog bill to a budget you set. See docs/github-action.md.
+#
+# Security rules for this file (enforced by test/bill-check.test.ts):
+# - inputs reach the shell only through `env:`; no `${{ inputs.* }}` inside any `run:` block;
+# - frumo-version is validated as plain x.y.z before it is used;
+# - the PostHog key is read by frumo-cli from FRUMO_API_KEY, which the caller sets from a secret.
+#   It is never passed as an argument and never printed.
+name: Frumo PostHog bill check
+description: Weekly read-only check of your PostHog bill against a budget, using the open-source frumo-cli. Unofficial; not affiliated with PostHog Inc.
+author: Mariano Ventures
+branding:
+  icon: dollar-sign
+  color: orange
+
+inputs:
+  budget-usd:
+    description: Monthly budget in US dollars (a positive number, e.g. 1500).
+    required: true
+  project-id:
+    description: Numeric PostHog project ID (Project settings → Project ID).
+    required: true
+  host:
+    description: PostHog host, e.g. https://eu.posthog.com or your self-hosted URL. Empty means frumo's default (https://us.posthog.com).
+    required: false
+    default: ''
+  frumo-version:
+    description: Exact frumo-cli version to run from npm (x.y.z). Pinned so a new release never changes your check silently.
+    required: false
+    default: '0.2.0'
+  fail-on-over-budget:
+    description: Fail the job when the bill is over budget (true or false).
+    required: false
+    default: 'true'
+  warn-at-percent:
+    description: Warn when the bill reaches this percentage of the budget (1-100).
+    required: false
+    default: '80'
+
+outputs:
+  total-usd:
+    description: Monthly total used for the check (PostHog's projection when available, else frumo's list-price estimate). Empty when unknown.
+    value: ${{ steps.check.outputs.total-usd }}
+  budget-usd:
+    description: The budget the total was compared to.
+    value: ${{ steps.check.outputs.budget-usd }}
+  status:
+    description: ok, warn, over or unknown.
+    value: ${{ steps.check.outputs.status }}
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        BILL_CHECK_BUDGET_USD: ${{ inputs.budget-usd }}
+        BILL_CHECK_PROJECT_ID: ${{ inputs.project-id }}
+        BILL_CHECK_HOST: ${{ inputs.host }}
+        BILL_CHECK_FRUMO_VERSION: ${{ inputs.frumo-version }}
+        BILL_CHECK_FAIL_ON_OVER_BUDGET: ${{ inputs.fail-on-over-budget }}
+        BILL_CHECK_WARN_AT_PERCENT: ${{ inputs.warn-at-percent }}
+      # Validates the inputs, runs `npx --yes frumo-cli@<version> --project=<id> --json > report`,
+      # then `node check.mjs <report>`. Read bill-check/run.sh for every command it runs.
+      run: bash "$GITHUB_ACTION_PATH/run.sh"

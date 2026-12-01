@@ -1,0 +1,29 @@
+# Example only: copy this file into YOUR repository as .github/workflows/frumo-bill-check.yml.
+# It lives in docs/examples/ so it never runs in the frumo repository itself.
+# Setup and caveats: docs/github-action.md
+name: PostHog bill check
+
+on:
+  schedule:
+    - cron: '0 8 * * 1' # every Monday 08:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bill-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Until frumo has a release tag, pin the action to a full commit SHA from the frumo repository.
+      - uses: MarianoCarrica/frumo/bill-check@<commit-sha>
+        env:
+          FRUMO_API_KEY: ${{ secrets.FRUMO_API_KEY }} # read-only PostHog personal API key
+        with:
+          project-id: '12345'
+          budget-usd: '1500'
+          # host: https://eu.posthog.com   # EU Cloud or self-hosted; default is US Cloud
+          # warn-at-percent: '80'
+          # fail-on-over-budget: 'true'
+          # frumo-version: '0.2.0'
