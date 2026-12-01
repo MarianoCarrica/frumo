@@ -54,7 +54,14 @@ if [[ -z "$(trim "${FRUMO_API_KEY:-}")" && -z "$(trim "${HOGPOST_API_KEY:-}")" ]
   refuse "FRUMO_API_KEY is not set. Map it from a repository secret: env: FRUMO_API_KEY: \${{ secrets.FRUMO_API_KEY }} (see docs/github-action.md)."
 fi
 
-work="${RUNNER_TEMP:-$(mktemp -d)}"
+# On a runner, RUNNER_TEMP is emptied after the job. Elsewhere, remove the temp directory this
+# script creates (it holds the full usage report) when it exits.
+if [[ -n "${RUNNER_TEMP:-}" ]]; then
+  work="$RUNNER_TEMP"
+else
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+fi
 report="$work/frumo-report.json"
 
 # check.mjs writes its outputs to $GITHUB_OUTPUT. Outside GitHub, collect them in a temp file

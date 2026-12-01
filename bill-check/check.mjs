@@ -45,11 +45,19 @@ export const SOURCE_ESTIMATE_PROJECT = 'Frumo estimate from list prices, this pr
 
 export class ConfigError extends Error {}
 
-/** Parses a positive dollar amount. Throws ConfigError for empty, NaN, zero or negative values. */
+/**
+ * Parses a positive dollar amount. A dot is the decimal mark; commas are accepted only as
+ * thousands separators (1,500 or 1,500.00), so a decimal comma such as 1500,00 is refused rather
+ * than read 100 times too large. Throws ConfigError for empty, NaN, zero or negative values.
+ */
 export function parseBudget(raw) {
-  const text = String(raw ?? '').trim().replace(/^\$/, '').replace(/,/g, '');
-  if (!/^\d+(\.\d+)?$/.test(text)) throw new ConfigError('budget-usd must be a positive number, e.g. 1500.');
-  const value = Number(text);
+  const text = String(raw ?? '').trim().replace(/^\$/, '');
+  if (text.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(text)) {
+    throw new ConfigError('budget-usd must use a dot for decimals (1500.00); commas are only allowed as thousands separators (1,500 or 1,500.00).');
+  }
+  const plain = text.replace(/,/g, '');
+  if (!/^\d+(\.\d+)?$/.test(plain)) throw new ConfigError('budget-usd must be a positive number, e.g. 1500.');
+  const value = Number(plain);
   if (!Number.isFinite(value) || value <= 0) throw new ConfigError('budget-usd must be a positive number, e.g. 1500.');
   return value;
 }
@@ -108,15 +116,37 @@ export function pickTotal(report) {
 }
 
 /**
- * Cost lines frumo could not price (line.missing is 'usage-unknown' or 'price-unverified'). They
- * count as $0 in costs.totalUsd, so an estimate with such lines is a lower bound. Empty when the
+ * Meters whose unknown usage frumo shows as "unknown" in its own bill (CORE_METERS in
+ * src/report/format.ts; test/bill-check.test.ts checks the two agree).
+ */
+export const CORE_METERS = new Set(['events', 'identifiedEvents', 'recordings', 'flagRequests']);
+
+/**
+ * Meters frumo can measure when it has no organisation usage (project scope, no billing:read):
+ * the ones deriveProjectUsage in src/analysis/context.ts fills from HogQL. The others (for
+ * example mobileRecordings and flagRequests) are never queried in project scope, so their null
+ * usage means "not measured", not "a product left out" (test/bill-check.test.ts checks this).
+ */
+export const PROJECT_SCOPE_METERS = new Set(['events', 'identifiedEvents', 'recordings', 'surveyResponses', 'exceptions']);
+
+/**
+ * Cost lines frumo could not price and would itself show as missing (the visibleBillLines rule
+ * in src/report/format.ts): a line with usage whose price is unverified, or a core meter whose
+ * usage is unknown. In project scope, meters frumo never queries there are not counted. These
+ * lines count as $0 in costs.totalUsd, so an estimate with them is a lower bound. Empty when the
  * total is PostHog's projection, which does not depend on frumo's cost lines.
  */
 export function missingLines(report, total) {
   if (!isReport(report) || !total || total.source === SOURCE_PROJECTED) return [];
   const lines = Array.isArray(report.costs?.lines) ? report.costs.lines : [];
+  const projectScope = report.input?.scope !== 'organization';
+  const counts = (l) => {
+    if (!l || (l.missing !== 'usage-unknown' && l.missing !== 'price-unverified')) return false;
+    if (typeof l.units === 'number' && l.units > 0) return true;
+    return l.missing === 'usage-unknown' && CORE_METERS.has(l.usageKey) && (!projectScope || PROJECT_SCOPE_METERS.has(l.usageKey));
+  };
   return lines
-    .filter((l) => l && (l.missing === 'usage-unknown' || l.missing === 'price-unverified'))
+    .filter(counts)
     .map((l) => ({ label: typeof l.label === 'string' && l.label !== '' ? l.label : String(l.product ?? 'unknown product'), missing: l.missing }));
 }
 
@@ -131,7 +161,8 @@ export function partialNote(missing) {
  * counted as $0) is never ok or warn: it is unknown, unless the known part alone is already over.
  */
 export function statusFor(total, budgetUsd, warnPercent, partial) {
-  const status = classify(total?.usd, budgetUsd, warnPercent);
+  // Classify the total as shown (whole cents), so "$1,000.00 of $1,000.00" is never "over".
+  const status = classify(typeof total?.usd === 'number' ? cents(total.usd) : undefined, budgetUsd, warnPercent);
   return partial && status !== 'over' ? 'unknown' : status;
 }
 
@@ -139,7 +170,7 @@ export function statusFor(total, budgetUsd, warnPercent, partial) {
 export function projectScopeNote(report) {
   const id = report?.input?.projectId;
   const which = typeof id === 'string' || typeof id === 'number' ? `project ${id}` : 'this project';
-  return `This figure covers ${which} only, because the key has no billing:read scope. Your organisation's PostHog bill may be higher.`;
+  return `This figure covers ${which} only, because the key has no billing:read scope, and leaves out feature flag requests and mobile recordings, which frumo cannot measure without it. Your organisation's PostHog bill may be higher.`;
 }
 
 /**
@@ -164,6 +195,16 @@ export function topDrivers(report, n = 3) {
     .map(({ d }) => ({ title: d.title, costUsd: d.costUsd }));
 }
 
+/** Rounds to whole cents, as every figure in the summary and outputs is shown. */
+export function cents(value) {
+  return Math.round(value * 100) / 100;
+}
+
+/** "62.7%": the total as a share of the budget, formatted once for the summary and the messages. */
+export function sharePercent(totalUsd, budgetUsd) {
+  return `${((totalUsd / budgetUsd) * 100).toFixed(1)}%`;
+}
+
 export function usd(value) {
   return `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
@@ -174,15 +215,16 @@ const ZWJ = '\u200D';
  * Escapes text from the report so it renders as plain text in Markdown (and in a table cell).
  * Also stops GitHub's autolinking of URL-like text (http://..., www...., name@host): report
  * strings such as driver titles can come from event properties anyone with the public project
- * token can set, so they must never become clickable links. A zero-width joiner after "://",
- * "www." and "@" breaks the autolink and is invisible when read.
+ * token can set, so they must never become clickable links. A zero-width joiner after every
+ * "://", every "www." (wherever it starts: GitHub also links www. after "_" or other punctuation)
+ * and every "@" breaks the autolink and is invisible when read.
  */
 export function escapeMarkdown(text) {
   return String(text)
     .replace(/[\r\n]+/g, ' ')
     .replace(/[\\`*_[\]<>|#!~&$]/g, (ch) => `\\${ch}`)
     .replace(/:\/\//g, `://${ZWJ}`)
-    .replace(/\bwww\./gi, (m) => `${m}${ZWJ}`)
+    .replace(/www\./gi, (m) => `${m}${ZWJ}`)
     .replace(/@/g, `@${ZWJ}`);
 }
 
@@ -197,11 +239,10 @@ const STATUS_LINE = {
 export function renderSummary({ status, total, budgetUsd, warnPercent, report, reason, missing = [] }) {
   const lines = ['## Frumo PostHog bill check', '', `Status: ${STATUS_LINE[status]}`, ''];
   if (total) {
-    const pct = (total.usd / budgetUsd) * 100;
     lines.push(`- **${missing.length > 0 ? 'Known part of the total' : 'Total checked'}:** ${usd(total.usd)} (${total.source})`);
     lines.push(`- **What it covers:** ${total.period}. It is compared to your monthly budget, so it can differ from a calendar month or your invoice.`);
     lines.push(`- **Budget:** ${usd(budgetUsd)} (warning at ${warnPercent}%)`);
-    lines.push(`- **Share of budget:** ${pct.toFixed(1)}%`);
+    lines.push(`- **Share of budget:** ${sharePercent(total.usd, budgetUsd)}`);
     if (total.scope === 'project') lines.push(`- **Project only:** ${escapeMarkdown(projectScopeNote(report))}`);
     if (missing.length > 0) lines.push(`- **Partial estimate:** ${escapeMarkdown(partialNote(missing))}`);
     if (status === 'unknown' && reason) lines.push(`- **Why unknown:** ${escapeMarkdown(reason)}`);
@@ -308,7 +349,7 @@ export function run(io) {
   if (env.GITHUB_OUTPUT) append(env.GITHUB_OUTPUT, outputs);
   else io.stderr(outputs);
 
-  const share = total ? `${((total.usd / budgetUsd) * 100).toFixed(1)}% of ${usd(budgetUsd)}` : '';
+  const share = total ? `${sharePercent(total.usd, budgetUsd)} of ${usd(budgetUsd)}` : '';
   if (status === 'warn') {
     command('warning', `PostHog bill is at ${share} (${usd(total.usd)}, ${total.source}).`);
   } else if (status === 'over') {

@@ -10,8 +10,8 @@ Unofficial. Not affiliated with or endorsed by PostHog Inc.
 
 - Runs `npx --yes frumo-cli@<frumo-version> --project=<id> --json` on the runner, in a fresh empty temp directory, with your key from a repository secret. `<frumo-version>` is the exact version pinned as the `frumo-version` default in [`bill-check/action.yml`](../bill-check/action.yml), unless you set it.
 - Takes PostHog's own projected total when your key can read billing (`billing:read` scope). That projection is for **PostHog's current billing period**, which need not match the calendar month. Without it, it uses frumo's estimate: a **30-day run rate**, your recent usage scaled to 30 days and priced at PostHog's public list prices. Both are compared to the same monthly budget; neither is your invoice. The summary always says which one it used and what it covers.
-- **When frumo could not price some products**, its estimate counts them as $0 (a product's usage could not be read, or its price is unverified). The check then never says `ok` or `warn`: the status is `unknown` (or `over` if the known part alone is over budget), the summary lists the products left out, the run shows a warning, and the `partial` output is `true`. This does not apply to PostHog's projection.
-- **Without `billing:read`, the number covers the audited project only.** frumo cannot see the organisation's usage then, so the estimate is for this one project. The summary says so plainly, the run shows a warning, and the `scope` output is `project`. If your organisation has other projects, its bill may be higher than the number checked, and the check can say `ok` while the organisation is over budget. Give the key `billing:read` to check the whole bill.
+- **When frumo could not price some products**, its estimate counts them as $0: a product you use whose price is unverified, or a core meter (events, identified events, recordings, feature flag requests) whose usage could not be read. These are the lines frumo's own report shows as unknown; meters frumo never measures without `billing:read` (for example mobile recordings and flag requests) are covered by the project-only note below instead. The check then never says `ok` or `warn`: the status is `unknown` (or `over` if the known part alone is over budget), the summary lists the products left out, the run shows a warning, and the `partial` output is `true`. This does not apply to PostHog's projection.
+- **Without `billing:read`, the number covers the audited project only.** frumo cannot see the organisation's usage then, so the estimate is for this one project, and it does not include feature flag requests or mobile recordings, which frumo cannot measure without `billing:read`. The summary says so plainly, the run shows a warning, and the `scope` output is `project`. If your organisation has other projects, its bill may be higher than the number checked, and the check can say `ok` while the organisation is over budget. Give the key `billing:read` to check the whole bill.
 - Compares that number to your budget:
 
   | Status | When |
@@ -19,7 +19,7 @@ Unofficial. Not affiliated with or endorsed by PostHog Inc.
   | `ok` | below `warn-at-percent` of the budget (default 80%) |
   | `warn` | from `warn-at-percent` up to and including the budget; the run shows a warning |
   | `over` | above the budget; the run shows an error and **fails** (set `fail-on-over-budget: 'false'` to only report) |
-  | `unknown` | the bill could not be checked: frumo-cli failed (for example a wrong key or project ID, or a network error), its report is unusable (another schema), or the estimate is partial and its known part is under budget. The run shows an error and **fails**; with `fail-on-unknown: 'false'` it shows a warning and passes, also when frumo-cli itself failed |
+  | `unknown` | the bill could not be checked: frumo-cli failed (for example a wrong key or project ID, or a network error), its report is unusable (another schema), or the estimate is partial and its known part is under budget. The run shows an error and **fails**; with `fail-on-unknown: 'false'` it shows a warning and passes, also when frumo-cli itself failed. A setup error (a missing key or a bad input) is not `unknown`: it always stops the run with exit code 2, before frumo-cli runs and without outputs |
 
 - Writes a job summary with the status, the number and its source, the budget, the top three cost drivers, the no-regret savings frumo found, and frumo's disclaimer.
 - Sets the outputs `total-usd`, `budget-usd`, `status`, `scope` and `partial`, so later steps can open an issue or send a message if you want that.
@@ -45,7 +45,7 @@ frumo has no release tag for the action yet, so pin `uses:` to a full commit SHA
 
 | Input | Default | Notes |
 |---|---|---|
-| `budget-usd` | required | Monthly budget in dollars, a positive number |
+| `budget-usd` | required | Monthly budget in dollars, a positive number. Use a dot for decimals; commas only as thousands separators (`1,500` or `1,500.00`; `1500,00` is refused) |
 | `project-id` | required | Numeric PostHog project ID |
 | `host` | frumo's default (US Cloud) | `https://eu.posthog.com` or your self-hosted `https://` URL. frumo-cli checks the host itself: it refuses plain `http://` except for local hosts (`localhost`, `127.0.0.1`, `[::1]`), because the key would travel unencrypted. The action itself only refuses spaces, quotes, backticks, backslashes, the characters `;` `$` `\|` `&` `<` `>`, and values over 200 characters, so the value is always safe to pass to the shell |
 | `frumo-version` | pinned in `action.yml` | Exact `x.y.z` only; anything else is refused |
