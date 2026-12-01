@@ -292,7 +292,7 @@ export function escapeCommand(text) {
   return String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 }
 
-/** frumo-cli's exit code for a UsageError (bad option or host), from src/cli.ts. */
+/** frumo-cli's exit code for a UsageError (bad option or host). The source of truth is src/cli.ts; test/bill-check.test.ts checks the two agree. */
 export const FRUMO_USAGE_ERROR_EXIT = 2;
 
 /** Why the bill is unknown when npx or frumo-cli exited non-zero (other than a usage error). */

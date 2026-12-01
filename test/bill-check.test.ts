@@ -42,6 +42,7 @@ interface CheckModule {
   CORE_METERS: Set<string>;
   PROJECT_SCOPE_CORE_METERS: Set<string>;
   cents(value: number): number;
+  FRUMO_USAGE_ERROR_EXIT: number;
   missingLines(report: unknown, total: Total | null): Array<{ label: string; missing: string }>;
   statusFor(total: Total | null, budget: number, warnPercent: number, partial: boolean): Status;
   parseBudget(raw: unknown): number;
@@ -820,18 +821,39 @@ describe.skipIf(!hasBash)('bill check: run.sh end to end with a stub npx', () =>
     expect(noNpx.stdout).toContain('npx could not be run (exit 127)');
   });
 
-  it('switches workflow commands off while npx and frumo-cli write to the log', () => {
-    const bin = mkdtempSync(join(dir, 'bin-evil-'));
-    writeFileSync(join(bin, 'npx'), `#!/bin/sh\necho '::warning::injected on stderr' >&2\ncat '${demoPath}'\n`);
-    chmodSync(join(bin, 'npx'), 0o755);
-    const result = runSh({}, { path: `${bin}:${process.env.PATH ?? ''}`, marker: join(bin, 'none'), cwd: join(bin, 'none') });
-    expect(result.code).toBe(0);
-    const lines = result.text.split('\n');
-    const start = lines.findIndex((l) => /^::stop-commands::frumo-[0-9a-f]{32}$/.test(l));
-    expect(start).toBeGreaterThanOrEqual(0);
-    const token = (lines[start] ?? '').slice('::stop-commands::'.length);
-    expect(lines).toContain(`::${token}::`);
-    expect(lines).toContain('::warning::injected on stderr');
+  it('prints npx and frumo-cli messages only between ::stop-commands:: and the resume token, even when written late', () => {
+    for (const exitCode of [0, 3]) {
+      const bin = mkdtempSync(join(dir, 'bin-evil-'));
+      // Writes to stderr first, then the report, then again after a delay right before exiting.
+      writeFileSync(
+        join(bin, 'npx'),
+        `#!/bin/sh\necho '::warning::early forged' >&2\ncat '${demoPath}'\nsleep 0.3\necho '::error::forged' >&2\nexit ${exitCode}\n`,
+      );
+      chmodSync(join(bin, 'npx'), 0o755);
+      const result = runSh({ BILL_CHECK_FAIL_ON_UNKNOWN: 'false' }, { path: `${bin}:${process.env.PATH ?? ''}`, marker: join(bin, 'none'), cwd: join(bin, 'none') });
+      expect(result.code).toBe(0);
+      // Everything reaches the log on stdout, in order; nothing from npx goes to stderr.
+      expect(result.text.replace(result.stdout, '')).not.toContain('forged');
+      const lines = result.stdout.split('\n');
+      const start = lines.findIndex((l) => /^::stop-commands::frumo-[0-9a-f]{32}$/.test(l));
+      expect(start).toBeGreaterThanOrEqual(0);
+      const token = (lines[start] ?? '').slice('::stop-commands::'.length);
+      const end = lines.indexOf(`::${token}::`);
+      expect(end).toBeGreaterThan(start);
+      for (const forged of ['::warning::early forged', '::error::forged']) {
+        const at = lines.flatMap((l, i) => (l === forged ? [i] : []));
+        expect(at, forged).toHaveLength(1);
+        expect(at[0], forged).toBeGreaterThan(start);
+        expect(at[0], forged).toBeLessThan(end);
+      }
+    }
+  });
+
+  it('FRUMO_USAGE_ERROR_EXIT matches the exit code src/cli.ts returns for a UsageError', () => {
+    const cli = readFileSync(join(root, 'src', 'cli.ts'), 'utf8');
+    const m = /if \(error instanceof UsageError\) \{[\s\S]*?return (\d+);/.exec(cli);
+    expect(m, 'src/cli.ts: UsageError branch not found').not.toBeNull();
+    expect(Number(m?.[1])).toBe(check.FRUMO_USAGE_ERROR_EXIT);
   });
 
   it('runs npx in a fresh temp directory, not the caller\'s working directory (its .npmrc and node_modules cannot apply)', () => {

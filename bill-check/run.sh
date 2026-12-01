@@ -84,14 +84,18 @@ printf '{"private":true}\n' > "$npx_dir/package.json"
 
 # The report goes to a file; frumo's progress and errors go to the job log (stderr).
 # npm lifecycle scripts are switched off: frumo-cli has none and needs none.
-# Workflow commands are switched off while npx and frumo-cli write to the log, so text they echo
-# (for example an API error message) cannot become a ::command:: on the runner.
-stop_token="frumo-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-echo "::stop-commands::${stop_token}"
+# npx and frumo-cli messages (stderr) are captured to a file, then printed to the log in one
+# stream after npx has exited, between ::stop-commands:: and its resume token. So text they
+# echo (for example an API error message) cannot become a ::command:: on the runner, and none of
+# it can arrive after commands are resumed.
+npx_log="$work/frumo-npx.log"
 set +e
-(cd "$npx_dir" && NPM_CONFIG_IGNORE_SCRIPTS=true npx "${args[@]}") > "$report"
+(cd "$npx_dir" && NPM_CONFIG_IGNORE_SCRIPTS=true npx "${args[@]}") > "$report" 2> "$npx_log"
 frumo_exit=$?
 set -e
+stop_token="frumo-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+echo "::stop-commands::${stop_token}"
+cat "$npx_log"
 echo "::${stop_token}::"
 
 # check.mjs always runs and decides the exit code. frumo exit 2 (a usage error, such as a host
