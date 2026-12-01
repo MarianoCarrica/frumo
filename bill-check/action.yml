@@ -1,9 +1,11 @@
 # Frumo PostHog bill check: runs the published frumo-cli (read-only) on a schedule and compares
-# this month's PostHog bill to a budget you set. See docs/github-action.md.
+# PostHog's projection for the billing period (or frumo's 30-day run-rate estimate) to a monthly
+# budget you set. See docs/github-action.md.
 #
 # Security rules for this file (enforced by test/bill-check.test.ts):
 # - inputs reach the shell only through `env:`; no `${{ inputs.* }}` inside any `run:` block;
-# - frumo-version is validated as plain x.y.z before it is used;
+# - frumo-version is validated as plain x.y.z before it is used; its default must equal
+#   SUPPORTED_FRUMO_VERSION in check.mjs (the published npm release, not package.json);
 # - the PostHog key is read by frumo-cli from FRUMO_API_KEY (or the legacy HOGPOST_API_KEY), which
 #   the caller sets from a secret. It is never passed as an argument and never printed.
 name: Frumo PostHog bill check
@@ -21,7 +23,7 @@ inputs:
     description: Numeric PostHog project ID (Project settings → Project ID).
     required: true
   host:
-    description: PostHog host, e.g. https://eu.posthog.com or your self-hosted https URL. http:// is refused except for localhost or 127.0.0.1. Empty means frumo's default (US Cloud).
+    description: PostHog host, e.g. https://eu.posthog.com or your self-hosted https URL. frumo-cli checks it (http:// only for local hosts). Empty means frumo's default (US Cloud).
     required: false
     default: ''
   frumo-version:
@@ -33,20 +35,19 @@ inputs:
     required: false
     default: 'true'
   warn-at-percent:
-    description: Warn when the bill reaches this percentage of the budget (1-100).
+    description: Warn when the total reaches this percentage of the budget (1-100). Empty means the default, 80.
     required: false
-    default: '80'
   fail-on-unknown:
-    description: Fail the job when the bill could not be checked (no usable frumo report) (true or false).
+    description: Fail the job when the status is unknown, i.e. the bill could not be checked (frumo-cli failed, no usable report, or a partial estimate under budget). false only warns and the job passes (true or false).
     required: false
     default: 'true'
 
 outputs:
   total-usd:
-    description: Monthly total used for the check (PostHog's projection when available, else frumo's list-price estimate). Empty when unknown.
+    description: Total used for the check, with 2 decimals. PostHog's projection for the billing period when available, else frumo's 30-day run-rate estimate at list prices (the known part only when partial is true). Empty when there is no number.
     value: ${{ steps.check.outputs.total-usd }}
   budget-usd:
-    description: The budget the total was compared to.
+    description: The budget the total was compared to, with 2 decimals.
     value: ${{ steps.check.outputs.budget-usd }}
   status:
     description: ok, warn, over or unknown.
@@ -54,6 +55,9 @@ outputs:
   scope:
     description: What total-usd covers. org for the whole organisation; project for this project only (the key has no billing:read, so the organisation's bill may be higher). Empty when unknown.
     value: ${{ steps.check.outputs.scope }}
+  partial:
+    description: true when frumo's estimate leaves out products it could not price (counted as $0), so the bill may be higher; else false.
+    value: ${{ steps.check.outputs.partial }}
 
 runs:
   using: composite
@@ -68,6 +72,7 @@ runs:
         BILL_CHECK_FAIL_ON_OVER_BUDGET: ${{ inputs.fail-on-over-budget }}
         BILL_CHECK_WARN_AT_PERCENT: ${{ inputs.warn-at-percent }}
         BILL_CHECK_FAIL_ON_UNKNOWN: ${{ inputs.fail-on-unknown }}
-      # Validates the inputs, runs `npx --yes frumo-cli@<version> --project=<id> --json > report`,
+      # Validates the inputs (`node check.mjs --validate`), runs
+      # `npx --yes frumo-cli@<version> --project=<id> --json > report` in a fresh temp directory,
       # then `node check.mjs <report>`. Read bill-check/run.sh for every command it runs.
       run: bash "$GITHUB_ACTION_PATH/run.sh"

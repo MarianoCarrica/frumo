@@ -56,7 +56,10 @@ describe('repository rules', () => {
       [/process\.loadEnvFile|util\.styleText|styleText\(/, 'needs Node 20.12+/21; avoid'],
     ];
     const problems: string[] = [];
-    for (const f of files) for (const [re, fix] of forbidden) if (re.test(f.text)) problems.push(`${f.path}: ${fix}`);
+    // bill-check/check.mjs is plain JS run by the GitHub Action on any runner's Node, so it follows the same rule.
+    const actionScript = join('bill-check', 'check.mjs');
+    const checked = [...files, { path: actionScript, text: readFileSync(join(root, actionScript), 'utf8') }];
+    for (const f of checked) for (const [re, fix] of forbidden) if (re.test(f.text)) problems.push(`${f.path}: ${fix}`);
     expect(problems).toEqual([]);
   });
 
