@@ -23,7 +23,7 @@ inputs:
     description: Numeric PostHog project ID (Project settings → Project ID).
     required: true
   host:
-    description: PostHog host, e.g. https://eu.posthog.com or your self-hosted https URL. frumo-cli checks it (http:// only for local hosts). Empty means frumo's default (US Cloud).
+    description: PostHog host, e.g. https://eu.posthog.com or your self-hosted https URL. frumo-cli checks it (http:// only for local hosts); a host it refuses stops the run with exit code 2. Empty means frumo's default (US Cloud).
     required: false
     default: ''
   frumo-version:
@@ -38,7 +38,7 @@ inputs:
     description: Warn when the total reaches this percentage of the budget (1-100). Empty means the default, 80.
     required: false
   fail-on-unknown:
-    description: Fail the job when the status is unknown, i.e. the bill could not be checked (frumo-cli failed, no usable report, or a partial estimate under budget). false only warns and the job passes (true or false).
+    description: Fail the job when the status is unknown, i.e. the bill could not be checked (frumo-cli failed at run time, for example a network or PostHog API error; no usable report; or a partial estimate under budget). false only warns and the job passes. Setup errors (a bad input, a missing key, or frumo-cli refusing its settings with exit code 2) always fail the run (true or false).
     required: false
     default: 'true'
 

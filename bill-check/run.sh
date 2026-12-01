@@ -84,13 +84,19 @@ printf '{"private":true}\n' > "$npx_dir/package.json"
 
 # The report goes to a file; frumo's progress and errors go to the job log (stderr).
 # npm lifecycle scripts are switched off: frumo-cli has none and needs none.
+# Workflow commands are switched off while npx and frumo-cli write to the log, so text they echo
+# (for example an API error message) cannot become a ::command:: on the runner.
+stop_token="frumo-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+echo "::stop-commands::${stop_token}"
 set +e
 (cd "$npx_dir" && NPM_CONFIG_IGNORE_SCRIPTS=true npx "${args[@]}") > "$report"
 frumo_exit=$?
 set -e
+echo "::${stop_token}::"
 
-# check.mjs always runs, so the job summary says "unknown" when frumo failed. It also decides the
-# exit code then: 1 with fail-on-unknown (the default), 0 after a ::warning:: without it.
+# check.mjs always runs and decides the exit code. frumo exit 2 (a usage error, such as a host
+# frumo refuses) is a setup error: exit 2. Any other non-zero exit is "unknown": exit 1 with
+# fail-on-unknown (the default), 0 after a ::warning:: without it.
 set +e
 BILL_CHECK_FRUMO_EXIT="$frumo_exit" node "$here/check.mjs" "$report"
 check_exit=$?

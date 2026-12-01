@@ -48,15 +48,17 @@ export class ConfigError extends Error {}
 /**
  * Parses a positive dollar amount. A dot is the decimal mark; commas are accepted only as
  * thousands separators (1,500 or 1,500.00), so a decimal comma such as 1500,00 is refused rather
- * than read 100 times too large. Throws ConfigError for empty, NaN, zero or negative values.
+ * than read 100 times too large. At most 2 decimals (whole cents), so the budget compared is the
+ * budget shown. Throws ConfigError for empty, NaN, zero or negative values.
  */
 export function parseBudget(raw) {
   const text = String(raw ?? '').trim().replace(/^\$/, '');
-  if (text.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(text)) {
+  if (text.includes(',') && !/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(text)) {
     throw new ConfigError('budget-usd must use a dot for decimals (1500.00); commas are only allowed as thousands separators (1,500 or 1,500.00).');
   }
   const plain = text.replace(/,/g, '');
   if (!/^\d+(\.\d+)?$/.test(plain)) throw new ConfigError('budget-usd must be a positive number, e.g. 1500.');
+  if (/\.\d{3,}$/.test(plain)) throw new ConfigError('budget-usd must be a positive number with at most 2 decimals, e.g. 1500.50.');
   const value = Number(plain);
   if (!Number.isFinite(value) || value <= 0) throw new ConfigError('budget-usd must be a positive number, e.g. 1500.');
   return value;
@@ -104,13 +106,14 @@ function isReport(report) {
  */
 export function pickTotal(report) {
   if (!isReport(report)) return null;
+  // Rounded to whole cents once, here: the status, the summary and the outputs all use this value.
   const projected = report.billingApi?.projectedTotalUsd;
-  if (typeof projected === 'number' && Number.isFinite(projected)) return { usd: projected, source: SOURCE_PROJECTED, scope: 'org', period: PERIOD_PROJECTED };
+  if (typeof projected === 'number' && Number.isFinite(projected)) return { usd: cents(projected), source: SOURCE_PROJECTED, scope: 'org', period: PERIOD_PROJECTED };
   const estimate = report.costs?.totalUsd;
   if (typeof estimate === 'number' && Number.isFinite(estimate)) {
     return report.input?.scope === 'organization'
-      ? { usd: estimate, source: SOURCE_ESTIMATE, scope: 'org', period: PERIOD_RUN_RATE }
-      : { usd: estimate, source: SOURCE_ESTIMATE_PROJECT, scope: 'project', period: PERIOD_RUN_RATE };
+      ? { usd: cents(estimate), source: SOURCE_ESTIMATE, scope: 'org', period: PERIOD_RUN_RATE }
+      : { usd: cents(estimate), source: SOURCE_ESTIMATE_PROJECT, scope: 'project', period: PERIOD_RUN_RATE };
   }
   return null;
 }
@@ -122,12 +125,12 @@ export function pickTotal(report) {
 export const CORE_METERS = new Set(['events', 'identifiedEvents', 'recordings', 'flagRequests']);
 
 /**
- * Meters frumo can measure when it has no organisation usage (project scope, no billing:read):
- * the ones deriveProjectUsage in src/analysis/context.ts fills from HogQL. The others (for
- * example mobileRecordings and flagRequests) are never queried in project scope, so their null
- * usage means "not measured", not "a product left out" (test/bill-check.test.ts checks this).
+ * The core meters frumo measures in project scope (no organisation usage): CORE_METERS that
+ * deriveProjectUsage in src/analysis/context.ts fills from HogQL. The other core meter,
+ * flagRequests, is never queried in project scope, so its null usage there means "not measured",
+ * not "a product left out" (test/bill-check.test.ts checks this set against both sources).
  */
-export const PROJECT_SCOPE_METERS = new Set(['events', 'identifiedEvents', 'recordings', 'surveyResponses', 'exceptions']);
+export const PROJECT_SCOPE_CORE_METERS = new Set(['events', 'identifiedEvents', 'recordings']);
 
 /**
  * Cost lines frumo could not price and would itself show as missing (the visibleBillLines rule
@@ -143,7 +146,7 @@ export function missingLines(report, total) {
   const counts = (l) => {
     if (!l || (l.missing !== 'usage-unknown' && l.missing !== 'price-unverified')) return false;
     if (typeof l.units === 'number' && l.units > 0) return true;
-    return l.missing === 'usage-unknown' && CORE_METERS.has(l.usageKey) && (!projectScope || PROJECT_SCOPE_METERS.has(l.usageKey));
+    return l.missing === 'usage-unknown' && (projectScope ? PROJECT_SCOPE_CORE_METERS : CORE_METERS).has(l.usageKey);
   };
   return lines
     .filter(counts)
@@ -161,8 +164,8 @@ export function partialNote(missing) {
  * counted as $0) is never ok or warn: it is unknown, unless the known part alone is already over.
  */
 export function statusFor(total, budgetUsd, warnPercent, partial) {
-  // Classify the total as shown (whole cents), so "$1,000.00 of $1,000.00" is never "over".
-  const status = classify(typeof total?.usd === 'number' ? cents(total.usd) : undefined, budgetUsd, warnPercent);
+  // total.usd is already in whole cents (pickTotal), so "$1,000.00 of $1,000.00" is never "over".
+  const status = classify(total?.usd, budgetUsd, warnPercent);
   return partial && status !== 'over' ? 'unknown' : status;
 }
 
@@ -170,7 +173,7 @@ export function statusFor(total, budgetUsd, warnPercent, partial) {
 export function projectScopeNote(report) {
   const id = report?.input?.projectId;
   const which = typeof id === 'string' || typeof id === 'number' ? `project ${id}` : 'this project';
-  return `This figure covers ${which} only, because the key has no billing:read scope, and leaves out feature flag requests and mobile recordings, which frumo cannot measure without it. Your organisation's PostHog bill may be higher.`;
+  return `This figure covers ${which} only, because frumo could not read the organisation's billing usage (the key has no billing:read scope, or PostHog's billing API failed), and leaves out feature flag requests and mobile recordings, which frumo cannot measure without it. Your organisation's PostHog bill may be higher.`;
 }
 
 /**
@@ -197,7 +200,7 @@ export function topDrivers(report, n = 3) {
 
 /** Rounds to whole cents, as every figure in the summary and outputs is shown. */
 export function cents(value) {
-  return Math.round(value * 100) / 100;
+  return Number(value.toFixed(2));
 }
 
 /** "62.7%": the total as a share of the budget, formatted once for the summary and the messages. */
@@ -223,6 +226,10 @@ export function escapeMarkdown(text) {
   return String(text)
     .replace(/[\r\n]+/g, ' ')
     .replace(/[\\`*_[\]<>|#!~&$]/g, (ch) => `\\${ch}`)
+    // Block-level Markdown at the start of a line: a list item ("- ", "+ ", "1. ", "1) ") or a
+    // setext underline ("==="). Escaping the first character keeps it plain text.
+    .replace(/^(\s*)([-+=])/, '$1\\$2')
+    .replace(/^(\s*\d+)([.)])/, '$1\\$2')
     .replace(/:\/\//g, `://${ZWJ}`)
     .replace(/www\./gi, (m) => `${m}${ZWJ}`)
     .replace(/@/g, `@${ZWJ}`);
@@ -285,6 +292,16 @@ export function escapeCommand(text) {
   return String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 }
 
+/** frumo-cli's exit code for a UsageError (bad option or host), from src/cli.ts. */
+export const FRUMO_USAGE_ERROR_EXIT = 2;
+
+/** Why the bill is unknown when npx or frumo-cli exited non-zero (other than a usage error). */
+export function frumoFailureReason(code) {
+  if (code === '127') return 'npx could not be run (exit 127); check that Node.js and npm are installed on the runner';
+  const shown = /^\d{1,3}$/.test(code) ? code : '(not a number)';
+  return `npx or frumo-cli exited with code ${shown}; see the messages above (the npm download, the PostHog API, the key's scopes or the project ID)`;
+}
+
 function readReport(path) {
   if (!path) return { report: null, reason: 'no report path given' };
   let text;
@@ -324,10 +341,14 @@ export function run(io) {
   const { budgetUsd, warnPercent, failOnOver, failOnUnknown } = settings;
 
   const frumoExit = String(env.BILL_CHECK_FRUMO_EXIT ?? '').trim();
+  // frumo-cli exits 2 for a UsageError (src/cli.ts), such as a host its normalizeHost refuses: a
+  // setup error, like a bad input, so it stops the run whatever fail-on-unknown says.
+  if (frumoExit === String(FRUMO_USAGE_ERROR_EXIT)) {
+    command('error', 'frumo-cli refused its settings (exit 2, a usage error; see its message above). Fix the action inputs, for example the host. This is a setup error, so it fails the run even with fail-on-unknown: false.');
+    return 2;
+  }
   const frumoFailed = frumoExit !== '' && frumoExit !== '0';
-  const read = frumoFailed
-    ? { report: null, reason: `frumo-cli exited with code ${/^\d{1,3}$/.test(frumoExit) ? frumoExit : '(not a number)'}; see its message above (key scopes, project ID or host)` }
-    : readReport(argv[0]);
+  const read = frumoFailed ? { report: null, reason: frumoFailureReason(frumoExit) } : readReport(argv[0]);
   const { report } = read;
   const total = pickTotal(report);
   const missing = missingLines(report, total);

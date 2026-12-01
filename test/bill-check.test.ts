@@ -40,7 +40,8 @@ interface CheckModule {
   PERIOD_PROJECTED: string;
   PERIOD_RUN_RATE: string;
   CORE_METERS: Set<string>;
-  PROJECT_SCOPE_METERS: Set<string>;
+  PROJECT_SCOPE_CORE_METERS: Set<string>;
+  cents(value: number): number;
   missingLines(report: unknown, total: Total | null): Array<{ label: string; missing: string }>;
   statusFor(total: Total | null, budget: number, warnPercent: number, partial: boolean): Status;
   parseBudget(raw: unknown): number;
@@ -674,7 +675,7 @@ describe('bill check: partial detection matches what frumo itself shows', () => 
     expect(check.missingLines(base, check.pickTotal(base)).map((m) => m.label)).toEqual(expected);
   });
 
-  it('PROJECT_SCOPE_METERS are exactly the meters deriveProjectUsage can fill', () => {
+  it('PROJECT_SCOPE_CORE_METERS are exactly the core meters deriveProjectUsage can fill', () => {
     const full = snapshot({
       events: eventsData({
         byEvent: [
@@ -687,7 +688,7 @@ describe('bill check: partial detection matches what frumo itself shows', () => 
       replay: { recordings: 5, durations: null, activeUnder5s: null, byFirstUrl: null },
     });
     const filled = Object.entries(deriveProjectUsage(full)).filter(([, v]) => v !== null).map(([k]) => k).sort();
-    expect([...check.PROJECT_SCOPE_METERS].sort()).toEqual(filled);
+    expect([...check.PROJECT_SCOPE_CORE_METERS].sort()).toEqual(filled.filter((k) => check.CORE_METERS.has(k)));
   });
 });
 
@@ -699,6 +700,18 @@ describe('bill check: rounding and autolinks', () => {
     };
     expect(at(1000.004)).toContain('status=warn\n');
     expect(at(1000.01)).toContain('status=over\n');
+    // One rounding for the status, the summary and the outputs, also at a half cent.
+    for (const projected of [1000.004, 1000.005, 999.995, 1000.006]) {
+      const path = writeReport(`half-${projected}.json`, reportWith({ projected }));
+      const result = runNode({ BILL_CHECK_BUDGET_USD: '1000' }, path);
+      const shown = /total-usd=([\d.]+)/.exec(result.output)?.[1] ?? '';
+      expect(result.summary).toContain(`$${Number(shown).toLocaleString('en-US', { minimumFractionDigits: 2 })} (PostHog projected)`);
+      expect(result.output, String(projected)).toContain(Number(shown) > 1000 ? 'status=over' : 'status=warn');
+    }
+    // The budget takes at most 2 decimals, so the budget compared is the budget shown.
+    expect(() => check.parseBudget('999.999')).toThrow(/at most 2 decimals/);
+    expect(() => check.parseBudget('1,000.001')).toThrow(/budget-usd/);
+    expect(check.parseBudget('999.99')).toBe(999.99);
   });
 
   it('breaks www. wherever it starts, including after _ and other punctuation', () => {
@@ -708,6 +721,15 @@ describe('bill check: rounding and autolinks', () => {
       expect(escaped.replace(/\u200D/g, '').replace(/\\/g, ''), text).toBe(text);
     }
     expect(check.escapeMarkdown('_www.evil.com')).toBe('\\_www.\u200Devil.com');
+  });
+
+  it('keeps a report paragraph from becoming a list or a heading', () => {
+    expect(check.escapeMarkdown('- item')).toBe('\\- item');
+    expect(check.escapeMarkdown('+ item')).toBe('\\+ item');
+    expect(check.escapeMarkdown('1. item')).toBe('1\\. item');
+    expect(check.escapeMarkdown('2) item')).toBe('2\\) item');
+    expect(check.escapeMarkdown('===')).toBe('\\===');
+    expect(check.escapeMarkdown('Estimates only. 1. not a list')).toBe('Estimates only. 1. not a list');
   });
 });
 
@@ -771,14 +793,45 @@ describe.skipIf(!hasBash)('bill check: run.sh end to end with a stub npx', () =>
       const strict = runSh({}, stubNpx(report, 3));
       expect(strict.code).toBe(1);
       expect(strict.output).toContain('status=unknown');
-      expect(strict.stdout).toMatch(/^::error title=Frumo bill check::Bill unknown: frumo-cli exited with code 3/m);
+      expect(strict.stdout).toMatch(/^::error title=Frumo bill check::Bill unknown: npx or frumo-cli exited with code 3/m);
 
       const lenient = runSh({ BILL_CHECK_FAIL_ON_UNKNOWN: 'false' }, stubNpx(report, 3));
       expect(lenient.code).toBe(0);
       expect(lenient.output).toContain('status=unknown');
-      expect(lenient.stdout).toMatch(/^::warning title=Frumo bill check::Bill unknown: frumo-cli exited with code 3/m);
+      expect(lenient.stdout).toMatch(/^::warning title=Frumo bill check::Bill unknown: npx or frumo-cli exited with code 3/m);
       expect(lenient.stdout).not.toMatch(/::error/);
     }
+  });
+
+  it('frumo exit 2 (usage error, e.g. a host frumo refuses) is a setup error: exit 2 even with fail-on-unknown=false', () => {
+    for (const failOnUnknown of ['true', 'false']) {
+      const result = runSh({ BILL_CHECK_HOST: 'http://posthog.example.com', BILL_CHECK_FAIL_ON_UNKNOWN: failOnUnknown }, stubNpx(null, 2));
+      expect(result.code, failOnUnknown).toBe(2);
+      expect(result.stdout).toMatch(/^::error title=Frumo bill check::frumo-cli refused its settings \(exit 2/m);
+      expect(result.stdout).not.toMatch(/::warning/);
+      expect(result.output, 'no outputs for a setup error').toBe('');
+    }
+    const strict = runSh({ BILL_CHECK_FAIL_ON_UNKNOWN: 'true' }, stubNpx(null, 3));
+    expect(strict.code).toBe(1);
+    const lenient = runSh({ BILL_CHECK_FAIL_ON_UNKNOWN: 'false' }, stubNpx(null, 3));
+    expect(lenient.code).toBe(0);
+    expect(lenient.stdout).toMatch(/^::warning title=Frumo bill check::Bill unknown: npx or frumo-cli exited with code 3/m);
+    const noNpx = runSh({}, stubNpx(null, 127));
+    expect(noNpx.stdout).toContain('npx could not be run (exit 127)');
+  });
+
+  it('switches workflow commands off while npx and frumo-cli write to the log', () => {
+    const bin = mkdtempSync(join(dir, 'bin-evil-'));
+    writeFileSync(join(bin, 'npx'), `#!/bin/sh\necho '::warning::injected on stderr' >&2\ncat '${demoPath}'\n`);
+    chmodSync(join(bin, 'npx'), 0o755);
+    const result = runSh({}, { path: `${bin}:${process.env.PATH ?? ''}`, marker: join(bin, 'none'), cwd: join(bin, 'none') });
+    expect(result.code).toBe(0);
+    const lines = result.text.split('\n');
+    const start = lines.findIndex((l) => /^::stop-commands::frumo-[0-9a-f]{32}$/.test(l));
+    expect(start).toBeGreaterThanOrEqual(0);
+    const token = (lines[start] ?? '').slice('::stop-commands::'.length);
+    expect(lines).toContain(`::${token}::`);
+    expect(lines).toContain('::warning::injected on stderr');
   });
 
   it('runs npx in a fresh temp directory, not the caller\'s working directory (its .npmrc and node_modules cannot apply)', () => {
