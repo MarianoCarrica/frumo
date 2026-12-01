@@ -4,7 +4,7 @@
  * never put an input into shell code.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,6 +16,7 @@ import { analyze, demo as demoSnapshot } from './helpers.js';
 interface Total {
   usd: number;
   source: string;
+  scope: 'org' | 'project';
 }
 type Status = 'ok' | 'warn' | 'over' | 'unknown';
 interface Io {
@@ -28,6 +29,7 @@ interface Io {
 interface CheckModule {
   SOURCE_PROJECTED: string;
   SOURCE_ESTIMATE: string;
+  SOURCE_ESTIMATE_PROJECT: string;
   parseBudget(raw: unknown): number;
   parseWarnPercent(raw: unknown): number;
   parseBool(raw: unknown): boolean;
@@ -36,6 +38,7 @@ interface CheckModule {
   topDrivers(report: unknown, n?: number): Array<{ title: string; costUsd: number }>;
   escapeMarkdown(text: string): string;
   formatOutputs(outputs: Record<string, string>): string;
+  escapeCommand(text: string): string;
   run(io: Io): number;
 }
 
@@ -49,12 +52,34 @@ const demo = JSON.parse(renderJson(analyze(await demoSnapshot()))) as AuditResul
 const demoPath = join(dir, 'demo-report.json');
 writeFileSync(demoPath, JSON.stringify(demo));
 
-function reportWith(patch: { projected?: number | null; total?: number; schema?: string }): Omit<AuditResult, 'schema'> & { schema: string } {
-  const copy = JSON.parse(JSON.stringify(demo)) as Omit<AuditResult, 'schema'> & { schema: string };
+type LooseReport = Omit<AuditResult, 'schema' | 'input' | 'disclaimer'> & {
+  schema: string;
+  input: Omit<AuditResult['input'], 'projectId'> & { projectId: string };
+  disclaimer: string;
+};
+
+function reportWith(patch: {
+  projected?: number | null;
+  total?: number;
+  schema?: string;
+  scope?: 'organization' | 'project';
+  projectId?: string;
+  disclaimer?: string;
+}): LooseReport {
+  const copy = JSON.parse(JSON.stringify(demo)) as LooseReport;
   if (patch.projected !== undefined) copy.billingApi = { projectedTotalUsd: patch.projected, currentTotalUsd: null };
   if (patch.total !== undefined) copy.costs.totalUsd = patch.total;
   if (patch.schema !== undefined) copy.schema = patch.schema;
+  if (patch.scope !== undefined) copy.input.scope = patch.scope;
+  if (patch.projectId !== undefined) copy.input.projectId = patch.projectId;
+  if (patch.disclaimer !== undefined) copy.disclaimer = patch.disclaimer;
   return copy;
+}
+
+function writeReport(name: string, report: unknown): string {
+  const path = join(dir, name);
+  writeFileSync(path, JSON.stringify(report));
+  return path;
 }
 
 function runInProcess(env: Record<string, string>, report: string | null = demoPath) {
@@ -116,15 +141,17 @@ describe('bill check: status logic', () => {
     expect(check.parseBudget(' $2,500.50 ')).toBe(2500.5);
     expect(check.parseWarnPercent('')).toBe(80);
     expect(check.parseWarnPercent('90')).toBe(90);
-    for (const bad of ['0', '101', 'NaN', '-1', 'eighty']) expect(() => check.parseWarnPercent(bad), bad).toThrow(/warn-at-percent/);
+    expect(check.parseWarnPercent('1')).toBe(1);
+    expect(check.parseWarnPercent('100')).toBe(100);
+    for (const bad of ['0', '0.5', '0.01', '101', '100.5', 'NaN', '-1', 'eighty']) expect(() => check.parseWarnPercent(bad), bad).toThrow(/warn-at-percent/);
     expect(check.parseBool('')).toBe(true);
     expect(check.parseBool('FALSE')).toBe(false);
     expect(() => check.parseBool('yes')).toThrow(/true or false/);
   });
 
   it('prefers PostHog\'s projection over the list-price estimate, and falls back when it is not a finite number', () => {
-    expect(check.pickTotal(reportWith({ projected: 2100, total: 1500 }))).toEqual({ usd: 2100, source: check.SOURCE_PROJECTED });
-    expect(check.pickTotal(reportWith({ projected: null, total: 1500 }))).toEqual({ usd: 1500, source: check.SOURCE_ESTIMATE });
+    expect(check.pickTotal(reportWith({ projected: 2100, total: 1500 }))).toEqual({ usd: 2100, source: check.SOURCE_PROJECTED, scope: 'org' });
+    expect(check.pickTotal(reportWith({ projected: null, total: 1500 }))).toEqual({ usd: 1500, source: check.SOURCE_ESTIMATE, scope: 'org' });
     expect(check.SOURCE_PROJECTED).toBe('PostHog projected');
     expect(check.SOURCE_ESTIMATE).toBe('Frumo estimate from list prices');
   });
@@ -144,7 +171,7 @@ describe('bill check: status logic', () => {
 });
 
 describe('bill check: summary, outputs and exit codes', () => {
-  it('writes the status, the number and its source, the budget, top drivers, no-regret savings and the disclaimer verbatim', () => {
+  it('writes the status, the number and its source, the budget, top drivers, no-regret savings and the escaped disclaimer', () => {
     const { code, files } = runInProcess({ BILL_CHECK_BUDGET_USD: '1000', GITHUB_STEP_SUMMARY: 'summary.md', GITHUB_OUTPUT: 'out.txt' });
     expect(code).toBe(1);
     const summary = files['summary.md'] ?? '';
@@ -154,7 +181,8 @@ describe('bill check: summary, outputs and exit codes', () => {
     expect(summary).toContain('**Budget:** $1,000.00');
     expect(summary).toContain('**No-regret savings frumo found:**');
     for (const driver of check.topDrivers(demo, 3)) expect(summary).toContain(check.escapeMarkdown(driver.title));
-    expect(summary).toContain(demo.disclaimer);
+    expect(summary).toContain(check.escapeMarkdown(demo.disclaimer));
+    expect(summary).not.toContain('Project only');
     expect(summary, 'no waitlist or ref link in the action').not.toMatch(/marianoventures|\?ref=/);
   });
 
@@ -164,12 +192,12 @@ describe('bill check: summary, outputs and exit codes', () => {
     const { files, code } = runInProcess({ BILL_CHECK_BUDGET_USD: '2000', GITHUB_STEP_SUMMARY: 's.md', GITHUB_OUTPUT: 'o.txt' }, path);
     expect(code).toBe(0);
     expect(files['s.md']).toContain('$1,234.50 (PostHog projected)');
-    expect(files['o.txt']).toBe('total-usd=1234.50\nbudget-usd=2000\nstatus=ok\n');
+    expect(files['o.txt']).toBe('total-usd=1234.50\nbudget-usd=2000\nstatus=ok\nscope=org\n');
   });
 
   it('writes outputs as name=value lines', () => {
     const { files } = runInProcess({ BILL_CHECK_BUDGET_USD: '1800', BILL_CHECK_WARN_AT_PERCENT: '80', GITHUB_OUTPUT: 'o.txt', GITHUB_STEP_SUMMARY: 's.md' });
-    expect(files['o.txt']).toBe(`total-usd=${demo.costs.totalUsd.toFixed(2)}\nbudget-usd=1800\nstatus=warn\n`);
+    expect(files['o.txt']).toBe(`total-usd=${demo.costs.totalUsd.toFixed(2)}\nbudget-usd=1800\nstatus=warn\nscope=org\n`);
     expect(() => check.formatOutputs({ status: 'ok\nevil=1' })).toThrow(/newline/);
   });
 
@@ -185,7 +213,7 @@ describe('bill check: summary, outputs and exit codes', () => {
 
     const warn = runNode({ BILL_CHECK_BUDGET_USD: '1800', BILL_CHECK_WARN_AT_PERCENT: '80' });
     expect(warn.code).toBe(0);
-    expect(warn.stdout).toMatch(/^::warning title=Frumo bill check::PostHog bill is at 87\.\d% of \$1,800\.00/m);
+    expect(warn.stdout).toMatch(/^::warning title=Frumo bill check::PostHog bill is at 87\.\d%25 of \$1,800\.00/m);
 
     const ok = runNode({ BILL_CHECK_BUDGET_USD: '2500' });
     expect(ok.code).toBe(0);
@@ -198,7 +226,7 @@ describe('bill check: summary, outputs and exit codes', () => {
     expect(badBudget.output).toBe('');
   });
 
-  it('reports unknown (exit 0, warning) for a missing, empty, invalid or non-frumo report', () => {
+  it('reports unknown and fails (exit 1, ::error::) for a missing, empty, invalid or non-frumo report; fail-on-unknown false only warns', () => {
     const empty = join(dir, 'empty.json');
     writeFileSync(empty, '');
     const notJson = join(dir, 'not.json');
@@ -207,20 +235,31 @@ describe('bill check: summary, outputs and exit codes', () => {
     writeFileSync(sentry, JSON.stringify({ schema: 'frumo.sentry-report/v1', costs: { totalUsd: 10 } }));
     for (const path of [join(dir, 'missing.json'), empty, notJson, sentry]) {
       const result = runNode({ BILL_CHECK_BUDGET_USD: '1000' }, path);
-      expect(result.code, path).toBe(0);
-      expect(result.output).toBe('total-usd=\nbudget-usd=1000\nstatus=unknown\n');
+      expect(result.code, path).toBe(1);
+      expect(result.output).toBe('total-usd=\nbudget-usd=1000\nstatus=unknown\nscope=\n');
       expect(result.summary).toContain('**Unknown**');
-      expect(result.stdout).toMatch(/^::warning title=Frumo bill check::Bill unknown/m);
+      expect(result.stdout).toMatch(/^::error title=Frumo bill check::Bill unknown/m);
+
+      const lenient = runNode({ BILL_CHECK_BUDGET_USD: '1000', BILL_CHECK_FAIL_ON_UNKNOWN: 'false' }, path);
+      expect(lenient.code, path).toBe(0);
+      expect(lenient.output).toContain('status=unknown');
+      expect(lenient.stdout).toMatch(/^::warning title=Frumo bill check::Bill unknown/m);
     }
+    const badFlag = runNode({ BILL_CHECK_BUDGET_USD: '1000', BILL_CHECK_FAIL_ON_UNKNOWN: 'maybe' });
+    expect(badFlag.code).toBe(2);
+    expect(badFlag.stdout).toContain('fail-on-unknown must be true or false');
   });
 
   it('never prints the PostHog key or the environment', () => {
     const sentinel = 'phx_SENTINEL_do_not_print_8f3a1c';
     for (const budget of ['2500', '1800', '1000', 'NaN']) {
-      const result = runNode({ BILL_CHECK_BUDGET_USD: budget, FRUMO_API_KEY: sentinel, HOGPOST_API_KEY: sentinel });
-      for (const text of [result.stdout, result.stderr, result.summary, result.output]) {
-        expect(text).not.toContain(sentinel);
-        expect(text).not.toContain('FRUMO_API_KEY');
+      for (const keys of [{ FRUMO_API_KEY: sentinel, HOGPOST_API_KEY: sentinel }, { HOGPOST_API_KEY: sentinel }] as Array<Record<string, string>>) {
+        const result = runNode({ BILL_CHECK_BUDGET_USD: budget, ...keys });
+        for (const text of [result.stdout, result.stderr, result.summary, result.output]) {
+          expect(text).not.toContain(sentinel);
+          expect(text).not.toContain('FRUMO_API_KEY');
+          expect(text).not.toContain('HOGPOST_API_KEY');
+        }
       }
     }
     expect(readFileSync(checkPath, 'utf8'), 'check.mjs must not read the key').not.toMatch(/FRUMO_API_KEY|HOGPOST_API_KEY/);
@@ -253,11 +292,13 @@ describe('bill check: action.yml and run.sh', () => {
   it('is a composite action with the documented inputs and outputs', () => {
     expect(actionYml).toMatch(/^name: Frumo PostHog bill check$/m);
     expect(actionYml).toMatch(/using: composite/);
-    for (const input of ['budget-usd', 'project-id', 'host', 'frumo-version', 'fail-on-over-budget', 'warn-at-percent']) {
+    for (const input of ['budget-usd', 'project-id', 'host', 'frumo-version', 'fail-on-over-budget', 'warn-at-percent', 'fail-on-unknown']) {
       expect(actionYml).toMatch(new RegExp(`^  ${input}:$`, 'm'));
     }
     expect(actionYml).toMatch(/frumo-version:[\s\S]*?default: '0\.2\.0'/);
-    for (const output of ['total-usd', 'budget-usd', 'status']) expect(actionYml).toMatch(new RegExp(`^  ${output}:$`, 'm'));
+    expect(actionYml).toMatch(/fail-on-unknown:[\s\S]*?default: 'true'/);
+    expect(actionYml).toContain('BILL_CHECK_FAIL_ON_UNKNOWN: ${{ inputs.fail-on-unknown }}');
+    for (const output of ['total-usd', 'budget-usd', 'status', 'scope']) expect(actionYml).toMatch(new RegExp(`^  ${output}:$`, 'm'));
   });
 
   it('never interpolates ${{ }} into a run: block (inputs go through env)', () => {
@@ -311,7 +352,7 @@ describe('bill check: action.yml and run.sh', () => {
 
   it.skipIf(!bash)('refuses to run without FRUMO_API_KEY', () => {
     const result = spawnSync('bash', [join(actionDir, 'run.sh')], {
-      env: { PATH: process.env.PATH ?? '', BILL_CHECK_FRUMO_VERSION: '0.2.0', BILL_CHECK_PROJECT_ID: '12345' },
+      env: { PATH: process.env.PATH ?? '', BILL_CHECK_FRUMO_VERSION: '0.2.0', BILL_CHECK_PROJECT_ID: '12345', BILL_CHECK_BUDGET_USD: '1000' },
       encoding: 'utf8',
     });
     expect(result.status).toBe(2);
@@ -327,5 +368,200 @@ describe('bill check: action.yml and run.sh', () => {
     expect(runBlocks(example).join('\n')).not.toContain('${{ inputs.');
     const docs = readFileSync(join(root, 'docs', 'github-action.md'), 'utf8');
     for (const text of [example, docs, actionYml, runSh]) expect(text).not.toMatch(/marianoventures\.com|\?ref=/);
+  });
+
+  it('keeps one copy of the example workflow (docs link to it), marks the action unreleased, and leaves the README alone', () => {
+    const docs = readFileSync(join(root, 'docs', 'github-action.md'), 'utf8');
+    expect(docs).toContain('](examples/frumo-bill-check.yml)');
+    expect(docs, 'no inline copy of the example workflow').not.toMatch(/```ya?ml/);
+    expect(docs).not.toContain('uses: MarianoCarrica/frumo/bill-check@');
+    expect(docs).toContain(
+      'Unreleased. Not for use until Mariano gives the go-ahead to release it (AGENTS.md: releasing or publishing needs his explicit go-ahead).',
+    );
+    for (const name of ['fail-on-unknown', 'scope', 'HOGPOST_API_KEY', 'billing:read', '127.0.0.1']) expect(docs).toContain(name);
+    expect(docs, 'the frumo-cli version lives in action.yml only').not.toMatch(/frumo-cli@\d/);
+    const readme = readFileSync(join(root, 'README.md'), 'utf8');
+    expect(readme).not.toMatch(/bill-check|github-action\.md|bill check/i);
+  });
+});
+
+describe('bill check: project-only totals, escaping and direct invocation', () => {
+  it('says plainly when the total covers one project only (no billing:read), warns, and sets scope=project', () => {
+    const path = writeReport('project-scope.json', reportWith({ scope: 'project', projected: null, total: 600 }));
+    const result = runNode({ BILL_CHECK_BUDGET_USD: '1500' }, path);
+    expect(result.code).toBe(0);
+    expect(result.output).toBe('total-usd=600.00\nbudget-usd=1500\nstatus=ok\nscope=project\n');
+    expect(result.summary).toContain(`$600.00 (${check.SOURCE_ESTIMATE_PROJECT})`);
+    expect(result.summary).toMatch(/\*\*Project only:\*\* This figure covers project 21345 only.*organisation's PostHog bill may be higher/);
+    expect(result.stdout).toMatch(/^::warning title=Frumo bill check::This figure covers project 21345 only.*organisation's PostHog bill may be higher\.$/m);
+  });
+
+  it('keeps scope=org when PostHog\'s projection is used, even if usage was project-only', () => {
+    const path = writeReport('project-projected.json', reportWith({ scope: 'project', projected: 900 }));
+    const result = runNode({ BILL_CHECK_BUDGET_USD: '1500' }, path);
+    expect(result.output).toContain('scope=org');
+    expect(result.summary).not.toContain('Project only');
+    expect(result.stdout).not.toMatch(/::warning/);
+  });
+
+  it('escapes every workflow-command message and the disclaimer', () => {
+    const path = writeReport(
+      'hostile.json',
+      reportWith({ scope: 'project', projected: null, total: 2000, projectId: '1%0A::error::x', disclaimer: '<img src=x> | # *hi*' }),
+    );
+    const result = runNode({ BILL_CHECK_BUDGET_USD: '1500' }, path);
+    expect(result.code).toBe(1);
+    const commands = result.stdout.split('\n').filter((l) => l.startsWith('::'));
+    expect(commands.length).toBeGreaterThanOrEqual(2);
+    for (const line of commands) expect(line).not.toMatch(/%(?!25)/);
+    expect(result.stdout).toContain('project 1%250A::error::x only');
+    expect(result.summary).toContain('\\<img src=x\\> \\| \\# \\*hi\\*');
+    expect(result.summary).not.toMatch(/(^|[^\\])<img/m);
+    expect(check.escapeCommand('50% done\r\nnext')).toBe('50%25 done%0D%0Anext');
+  });
+
+  it('runs when started through a symlinked path (no silent exit 0)', () => {
+    const linkDir = join(dir, `linked-${Math.random().toString(36).slice(2)}`);
+    symlinkSync(actionDir, linkDir, 'dir');
+    expect(realpathSync(join(linkDir, 'check.mjs'))).toBe(realpathSync(checkPath));
+    const summary = join(dir, 'link-summary.md');
+    const output = join(dir, 'link-output.txt');
+    const result = spawnSync(process.execPath, [join(linkDir, 'check.mjs'), demoPath], {
+      env: { PATH: process.env.PATH ?? '', GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output, BILL_CHECK_BUDGET_USD: '1000' },
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(1);
+    expect(readFileSync(output, 'utf8')).toContain('status=over');
+    expect(readFileSync(summary, 'utf8')).toContain('**Over budget**');
+  });
+});
+
+const hasBash = spawnSync('bash', ['-c', 'exit 0']).status === 0;
+describe.skipIf(!hasBash)('bill check: run.sh end to end with a stub npx', () => {
+  const sentinel = 'phx_SENTINEL_do_not_print_8f3a1c';
+
+  /** A PATH whose first entry holds a fake `npx` that records that it ran and prints a canned report. */
+  function stubNpx(report: string | null, exitCode = 0) {
+    const bin = mkdtempSync(join(dir, 'bin-'));
+    const marker = join(bin, 'npx-ran');
+    const body = report === null ? '' : `cat '${report}'\n`;
+    writeFileSync(join(bin, 'npx'), `#!/bin/sh\necho "$@" > '${marker}'\n${body}exit ${exitCode}\n`);
+    chmodSync(join(bin, 'npx'), 0o755);
+    return { path: `${bin}:${process.env.PATH ?? ''}`, marker };
+  }
+
+  function runSh(env: Record<string, string>, npx = stubNpx(demoPath)) {
+    const temp = mkdtempSync(join(dir, 'runner-'));
+    const output = join(temp, 'output.txt');
+    const summary = join(temp, 'summary.md');
+    const result = spawnSync('bash', [join(actionDir, 'run.sh')], {
+      env: {
+        PATH: npx.path,
+        RUNNER_TEMP: temp,
+        GITHUB_OUTPUT: output,
+        GITHUB_STEP_SUMMARY: summary,
+        BILL_CHECK_FRUMO_VERSION: '0.2.0',
+        BILL_CHECK_PROJECT_ID: '12345',
+        BILL_CHECK_BUDGET_USD: '2500',
+        FRUMO_API_KEY: sentinel,
+        ...env,
+      },
+      encoding: 'utf8',
+    });
+    return {
+      code: result.status,
+      text: result.stdout + result.stderr,
+      stdout: result.stdout,
+      output: existsSync(output) ? readFileSync(output, 'utf8') : '',
+      npxArgs: existsSync(npx.marker) ? readFileSync(npx.marker, 'utf8') : null,
+    };
+  }
+
+  it('runs npx with the pinned version and passes check.mjs\'s result through', () => {
+    const ok = runSh({});
+    expect(ok.code).toBe(0);
+    expect(ok.npxArgs).toBe('--yes frumo-cli@0.2.0 --project=12345 --json\n');
+    expect(ok.output).toContain('status=ok');
+    const over = runSh({ BILL_CHECK_BUDGET_USD: '1000' });
+    expect(over.code).toBe(1);
+    expect(over.output).toContain('status=over');
+  });
+
+  it('fails with exit 1 and an unknown summary when frumo fails', () => {
+    const result = runSh({ BILL_CHECK_FAIL_ON_UNKNOWN: 'false' }, stubNpx(null, 3));
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('status=unknown');
+    expect(result.stdout).toContain('frumo-cli exited with code 3');
+  });
+
+  it('validates budget-usd, warn-at-percent, fail-on-over-budget and fail-on-unknown before npx runs', () => {
+    const cases: Array<[Record<string, string>, RegExp]> = [
+      [{ BILL_CHECK_BUDGET_USD: 'abc' }, /budget-usd must be a positive number/],
+      [{ BILL_CHECK_BUDGET_USD: '0' }, /budget-usd must be a positive number/],
+      [{ BILL_CHECK_BUDGET_USD: '-5' }, /budget-usd must be a positive number/],
+      [{ BILL_CHECK_BUDGET_USD: '' }, /budget-usd must be a positive number/],
+      [{ BILL_CHECK_WARN_AT_PERCENT: '0.5' }, /warn-at-percent must be a number from 1 to 100/],
+      [{ BILL_CHECK_WARN_AT_PERCENT: '101' }, /warn-at-percent must be a number from 1 to 100/],
+      [{ BILL_CHECK_WARN_AT_PERCENT: 'eighty' }, /warn-at-percent must be a number from 1 to 100/],
+      [{ BILL_CHECK_FAIL_ON_OVER_BUDGET: 'yes' }, /fail-on-over-budget must be true or false/],
+      [{ BILL_CHECK_FAIL_ON_UNKNOWN: '1' }, /fail-on-unknown must be true or false/],
+    ];
+    for (const [env, message] of cases) {
+      const result = runSh(env);
+      expect(result.code, JSON.stringify(env)).toBe(2);
+      expect(result.stdout).toMatch(message);
+      expect(result.npxArgs, `npx must not run for ${JSON.stringify(env)}`).toBeNull();
+    }
+    const accepted: Array<Record<string, string>> = [
+      { BILL_CHECK_BUDGET_USD: ' $2,500.50 ' },
+      { BILL_CHECK_WARN_AT_PERCENT: '1' },
+      { BILL_CHECK_FAIL_ON_OVER_BUDGET: 'FALSE' },
+    ];
+    for (const env of accepted) {
+      expect(runSh(env).code, JSON.stringify(env)).toBe(0);
+    }
+  });
+
+  it('refuses http:// hosts except localhost and 127.0.0.1', () => {
+    const refused = runSh({ BILL_CHECK_HOST: 'http://posthog.internal:8000' });
+    expect(refused.code).toBe(2);
+    expect(refused.stdout).toContain('host must use https://');
+    expect(refused.npxArgs).toBeNull();
+    for (const host of ['http://localhost:8000', 'http://127.0.0.1', 'https://posthog.internal']) {
+      const result = runSh({ BILL_CHECK_HOST: host });
+      expect(result.code, host).toBe(0);
+      expect(result.npxArgs).toContain(`--host=${host}`);
+    }
+  });
+
+  it('accepts the legacy HOGPOST_API_KEY and never prints it', () => {
+    const result = runSh({ FRUMO_API_KEY: '', HOGPOST_API_KEY: sentinel });
+    expect(result.code).toBe(0);
+    expect(result.text).not.toContain(sentinel);
+    expect(result.npxArgs).not.toContain(sentinel);
+  });
+
+  it('fails with exit 2 when check.mjs exits 0 without writing a status output', () => {
+    // A copy of the action whose check.mjs does nothing, as the old symlink bug did.
+    const copy = mkdtempSync(join(dir, 'action-copy-'));
+    mkdirSync(copy, { recursive: true });
+    writeFileSync(join(copy, 'run.sh'), readFileSync(join(actionDir, 'run.sh'), 'utf8'));
+    writeFileSync(join(copy, 'check.mjs'), '// does nothing\n');
+    const npx = stubNpx(demoPath);
+    const temp = mkdtempSync(join(dir, 'runner-'));
+    const result = spawnSync('bash', [join(copy, 'run.sh')], {
+      env: {
+        PATH: npx.path,
+        RUNNER_TEMP: temp,
+        GITHUB_OUTPUT: join(temp, 'output.txt'),
+        BILL_CHECK_FRUMO_VERSION: '0.2.0',
+        BILL_CHECK_PROJECT_ID: '12345',
+        BILL_CHECK_BUDGET_USD: '2500',
+        FRUMO_API_KEY: sentinel,
+      },
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(2);
+    expect(result.stdout).toContain('check.mjs exited without writing a status output');
   });
 });

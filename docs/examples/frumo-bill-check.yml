@@ -1,3 +1,4 @@
+# Unreleased: not for use until Mariano gives the go-ahead to release the action.
 # Example only: copy this file into YOUR repository as .github/workflows/frumo-bill-check.yml.
 # It lives in docs/examples/ so it never runs in the frumo repository itself.
 # Setup and caveats: docs/github-action.md
@@ -23,7 +24,8 @@ jobs:
         with:
           project-id: '12345'
           budget-usd: '1500'
-          # host: https://eu.posthog.com   # EU Cloud or self-hosted; default is US Cloud
+          # host: https://eu.posthog.com   # EU Cloud or self-hosted (https only); default is US Cloud
           # warn-at-percent: '80'
           # fail-on-over-budget: 'true'
-          # frumo-version: '0.2.0'
+          # fail-on-unknown: 'true'
+          # frumo-version: 'x.y.z'          # default: the version pinned in bill-check/action.yml

@@ -7,17 +7,19 @@
 //   BILL_CHECK_BUDGET_USD            required, positive number
 //   BILL_CHECK_WARN_AT_PERCENT       default 80, 1-100
 //   BILL_CHECK_FAIL_ON_OVER_BUDGET   default true
+//   BILL_CHECK_FAIL_ON_UNKNOWN       default true
 // Writes a Markdown summary to $GITHUB_STEP_SUMMARY (stdout when unset) and the outputs
-// total-usd, budget-usd and status to $GITHUB_OUTPUT. Exit codes: 0 done, 1 over budget with
-// fail-on-over-budget, 2 bad settings. This script never reads or prints the PostHog key.
+// total-usd, budget-usd, status and scope to $GITHUB_OUTPUT. Exit codes: 0 done, 1 over budget
+// with fail-on-over-budget or unknown with fail-on-unknown, 2 bad settings.
+// This script never reads or prints the PostHog key.
 
-import { appendFileSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const REPORT_SCHEMA = 'frumo.report/v1';
 export const SOURCE_PROJECTED = 'PostHog projected';
 export const SOURCE_ESTIMATE = 'Frumo estimate from list prices';
+export const SOURCE_ESTIMATE_PROJECT = 'Frumo estimate from list prices, this project only';
 
 export class ConfigError extends Error {}
 
@@ -30,16 +32,16 @@ export function parseBudget(raw) {
   return value;
 }
 
-/** Parses warn-at-percent (default 80). Must be above 0 and at most 100. */
+/** Parses warn-at-percent (default 80). Must be from 1 to 100. */
 export function parseWarnPercent(raw) {
   const text = String(raw ?? '').trim();
   if (text === '') return 80;
   const value = /^\d+(\.\d+)?$/.test(text) ? Number(text) : NaN;
-  if (!Number.isFinite(value) || value <= 0 || value > 100) throw new ConfigError('warn-at-percent must be a number from 1 to 100.');
+  if (!Number.isFinite(value) || value < 1 || value > 100) throw new ConfigError('warn-at-percent must be a number from 1 to 100.');
   return value;
 }
 
-/** Parses fail-on-over-budget (default true). */
+/** Parses a true/false input such as fail-on-over-budget (default true). */
 export function parseBool(raw, name = 'fail-on-over-budget') {
   const text = String(raw ?? '').trim().toLowerCase();
   if (text === '' || text === 'true') return true;
@@ -54,14 +56,30 @@ function isReport(report) {
 /**
  * The monthly total to compare: PostHog's own projection when the report has one,
  * otherwise frumo's estimate from list prices. Null when the report has neither.
+ *
+ * scope says what the number covers: 'org' for PostHog's projection (the organisation's bill)
+ * or an estimate built from organisation usage; 'project' for an estimate of the audited
+ * project only, which is what frumo produces when the key has no billing:read
+ * (report.input.scope === 'project'). The organisation's bill may then be higher.
  */
 export function pickTotal(report) {
   if (!isReport(report)) return null;
   const projected = report.billingApi?.projectedTotalUsd;
-  if (typeof projected === 'number' && Number.isFinite(projected)) return { usd: projected, source: SOURCE_PROJECTED };
+  if (typeof projected === 'number' && Number.isFinite(projected)) return { usd: projected, source: SOURCE_PROJECTED, scope: 'org' };
   const estimate = report.costs?.totalUsd;
-  if (typeof estimate === 'number' && Number.isFinite(estimate)) return { usd: estimate, source: SOURCE_ESTIMATE };
+  if (typeof estimate === 'number' && Number.isFinite(estimate)) {
+    return report.input?.scope === 'organization'
+      ? { usd: estimate, source: SOURCE_ESTIMATE, scope: 'org' }
+      : { usd: estimate, source: SOURCE_ESTIMATE_PROJECT, scope: 'project' };
+  }
   return null;
+}
+
+/** The sentence used in the summary and the ::warning:: when the total covers one project only. */
+export function projectScopeNote(report) {
+  const id = report?.input?.projectId;
+  const which = typeof id === 'string' || typeof id === 'number' ? `project ${id}` : 'this project';
+  return `This figure covers ${which} only, because the key has no billing:read scope. Your organisation's PostHog bill may be higher.`;
 }
 
 /**
@@ -112,6 +130,7 @@ export function renderSummary({ status, total, budgetUsd, warnPercent, report, r
     lines.push(`- **Monthly total:** ${usd(total.usd)} (${total.source})`);
     lines.push(`- **Budget:** ${usd(budgetUsd)} (warning at ${warnPercent}%)`);
     lines.push(`- **Share of budget:** ${pct.toFixed(1)}%`);
+    if (total.scope === 'project') lines.push(`- **Project only:** ${escapeMarkdown(projectScopeNote(report))}`);
   } else {
     lines.push(`- **Budget:** ${usd(budgetUsd)} (warning at ${warnPercent}%)`);
     if (reason) lines.push(`- **Why unknown:** ${escapeMarkdown(reason)}`);
@@ -128,7 +147,7 @@ export function renderSummary({ status, total, budgetUsd, warnPercent, report, r
       drivers.forEach((d, i) => lines.push(`| ${i + 1} | ${escapeMarkdown(d.title)} | ${usd(d.costUsd)} |`));
     }
     if (typeof report.disclaimer === 'string' && report.disclaimer.trim() !== '') {
-      lines.push('', report.disclaimer);
+      lines.push('', escapeMarkdown(report.disclaimer));
     }
   }
   lines.push('');
@@ -177,14 +196,16 @@ function readReport(path) {
 export function run(io) {
   const { argv, env } = io;
   const append = io.append ?? ((path, text) => appendFileSync(path, text, 'utf8'));
-  let budgetUsd, warnPercent, failOnOver;
+  const command = (kind, message) => io.stdout(`::${kind} title=Frumo bill check::${escapeCommand(message)}\n`);
+  let budgetUsd, warnPercent, failOnOver, failOnUnknown;
   try {
     budgetUsd = parseBudget(env.BILL_CHECK_BUDGET_USD);
     warnPercent = parseWarnPercent(env.BILL_CHECK_WARN_AT_PERCENT);
     failOnOver = parseBool(env.BILL_CHECK_FAIL_ON_OVER_BUDGET);
+    failOnUnknown = parseBool(env.BILL_CHECK_FAIL_ON_UNKNOWN, 'fail-on-unknown');
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
-    io.stdout(`::error title=Frumo bill check::${escapeCommand(error.message)}\n`);
+    command('error', error.message);
     return 2;
   }
 
@@ -200,26 +221,40 @@ export function run(io) {
     'total-usd': total ? total.usd.toFixed(2) : '',
     'budget-usd': String(budgetUsd),
     status,
+    scope: total ? total.scope : '',
   });
   if (env.GITHUB_OUTPUT) append(env.GITHUB_OUTPUT, outputs);
   else io.stderr(outputs);
 
   const share = total ? `${((total.usd / budgetUsd) * 100).toFixed(1)}% of ${usd(budgetUsd)}` : '';
   if (status === 'warn') {
-    io.stdout(`::warning title=Frumo bill check::PostHog bill is at ${share} (${usd(total.usd)}, ${total.source}).\n`);
+    command('warning', `PostHog bill is at ${share} (${usd(total.usd)}, ${total.source}).`);
   } else if (status === 'over') {
-    io.stdout(`::error title=Frumo bill check::PostHog bill is over budget: ${usd(total.usd)} is ${share} (${total.source}).\n`);
+    command('error', `PostHog bill is over budget: ${usd(total.usd)} is ${share} (${total.source}).`);
   } else if (status === 'unknown') {
-    io.stdout(`::warning title=Frumo bill check::${escapeCommand(`Bill unknown: ${reason}.`)}\n`);
+    command(failOnUnknown ? 'error' : 'warning', `Bill unknown: ${reason}.`);
   } else {
     io.stdout(`Frumo bill check: ok, ${usd(total.usd)} is ${share} (${total.source}).\n`);
   }
+  if (total?.scope === 'project') command('warning', projectScopeNote(report));
 
-  return status === 'over' && failOnOver ? 1 : 0;
+  if (status === 'over' && failOnOver) return 1;
+  if (status === 'unknown' && failOnUnknown) return 1;
+  return 0;
 }
 
-const invokedDirectly = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (invokedDirectly) {
+/** True when Node was started on this file, also through a symlinked path (same check as src/cli.ts). */
+function isEntryPoint() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) {
   process.exitCode = run({
     argv: process.argv.slice(2),
     env: process.env,
