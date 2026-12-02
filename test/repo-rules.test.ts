@@ -36,13 +36,14 @@ function codeOnly(text: string): string {
 }
 
 describe('repository rules', () => {
-  it('keeps every price in src/pricing/public-pricing.ts', () => {
+  it('keeps every price in src/pricing/public-pricing.ts (Vercel prototype: src/vercel/pricing.ts)', () => {
+    const priceFiles = [join('src', 'pricing', 'public-pricing.ts'), join('src', 'vercel', 'pricing.ts')];
     const offenders = files
-      .filter((f) => f.path !== join('src', 'pricing', 'public-pricing.ts'))
+      .filter((f) => !priceFiles.includes(f.path))
       .filter((f) => /\b0\.0000?\d+/.test(codeOnly(f.text)));
     expect(
       offenders.map((f) => f.path),
-      'Per-unit prices belong in src/pricing/public-pricing.ts (or a --pricing file). Import PUBLIC_PRICING instead of hard-coding a price.',
+      'Per-unit prices belong in src/pricing/public-pricing.ts (Vercel: src/vercel/pricing.ts) or a --pricing file. Import them instead of hard-coding a price.',
     ).toEqual([]);
   });
 
@@ -156,8 +157,8 @@ describe('repository rules', () => {
     expect(pkg.bugs).toEqual({ url: 'https://github.com/MarianoCarrica/frumo/issues' });
     expect(pkg.publishConfig).toEqual({ access: 'public' });
     expect(pkg.bin).toEqual({ frumo: 'dist/cli.js' });
-    expect(pkg.files, 'ship both demo fixtures, or "frumo demo" / "frumo sentry demo" fail after npm install').toEqual(
-      expect.arrayContaining(['fixtures/demo-snapshot.json', 'fixtures/sentry-demo-snapshot.json']),
+    expect(pkg.files, 'ship every demo fixture, or "frumo demo" / "frumo sentry demo" / "frumo vercel demo" fail after npm install').toEqual(
+      expect.arrayContaining(['fixtures/demo-snapshot.json', 'fixtures/sentry-demo-snapshot.json', 'fixtures/vercel-demo-snapshot.json']),
     );
     expect(String(pkg.name), "PostHog's terms bar third-party apps from using \"PostHog\" in their name").not.toMatch(/posthog/i);
     expect((pkg.engines as Record<string, string>).node).toBe('>=18.18');

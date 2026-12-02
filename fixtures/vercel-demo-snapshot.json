@@ -1,0 +1,27 @@
+{
+  "schema": "frumo.vercel-snapshot/v0",
+  "source": { "fictional": true, "label": "Northwind Apps (fictional team, invented usage)" },
+  "team": { "name": "Northwind Apps" },
+  "plan": "pro",
+  "region": "iad1",
+  "period": { "days": 30, "start": "2026-11-01", "end": "2026-11-30" },
+  "seats": { "paid": 4 },
+  "usage": [
+    { "resource": "fast_data_transfer", "units": 980, "unit": "GB", "project": "nw-storefront" },
+    { "resource": "fast_data_transfer", "units": 420, "unit": "GB", "project": "nw-marketing" },
+    { "resource": "function_invocations", "units": 96000000, "unit": "invocations", "project": "nw-storefront", "path": "/_next/static/*" },
+    { "resource": "function_invocations", "units": 22000000, "unit": "invocations", "project": "nw-storefront", "path": "/images/*" },
+    { "resource": "function_invocations", "units": 42000000, "unit": "invocations", "project": "nw-storefront", "path": "/api/*" },
+    { "resource": "function_invocations", "units": 6000000, "unit": "invocations", "project": "nw-marketing", "path": "/api/og" },
+    { "resource": "active_cpu", "units": 32, "unit": "CPU-hours", "project": "nw-storefront", "path": "/_next/static/*" },
+    { "resource": "active_cpu", "units": 7, "unit": "CPU-hours", "project": "nw-storefront", "path": "/images/*" },
+    { "resource": "active_cpu", "units": 210, "unit": "CPU-hours", "project": "nw-storefront", "path": "/api/*" },
+    { "resource": "provisioned_memory", "units": 1900, "unit": "GB-hours", "project": "nw-storefront" },
+    { "resource": "image_transformations", "units": 1350000, "unit": "transformations", "project": "nw-marketing", "path": "/images/hero-banner.jpg", "variants": 24 },
+    { "resource": "image_transformations", "units": 180000, "unit": "transformations", "project": "nw-storefront", "path": "/images/products/*" },
+    { "resource": "web_analytics_events", "units": 900000, "unit": "events", "project": "nw-storefront" },
+    { "resource": "speed_insights_events", "units": 260000, "unit": "events", "project": "nw-marketing" },
+    { "resource": "build_cpu_minutes", "units": 9000, "unit": "CPU-minutes" },
+    { "resource": "edge_requests", "units": 140000000, "unit": "requests" }
+  ]
+}

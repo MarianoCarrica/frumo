@@ -68,6 +68,7 @@ The demo data is a **fictional** company ("Tidebrook", hosts under the reserved 
 - [How the estimates are calculated](#how-the-estimates-are-calculated)
 - [Pricing source](#pricing-source)
 - [Sentry (preview)](#sentry-preview)
+- [Vercel bill (prototype)](#vercel-bill-prototype)
 - [Privacy and security](#privacy-and-security)
 - [CLI reference](#cli-reference)
 - [Development](#development)
@@ -364,6 +365,22 @@ The table lives in `SENTRY_PUBLIC_PRICING` in [`src/pricing/public-pricing.ts`](
 
 The demo is a **fictional** organization ("Tidebrook" again, with invented projects, issues and counts). No real Sentry account or event data is used.
 
+## Vercel bill (prototype)
+
+`frumo vercel` is an **unofficial, fixture-only prototype** that prices a Vercel Pro usage snapshot at Vercel's public list prices and suggests no-regret savings. It has **no live mode**: it takes no token, calls no Vercel API and refuses anything that looks like a token on the command line.
+
+> Unofficial. Not affiliated with or endorsed by Vercel Inc. Estimates are list-price run rates ("starting at" iad1 rates where prices vary by region), not an invoice.
+
+Not in any npm release yet; run it from a clone:
+
+```sh
+npm ci && npm run build
+node dist/cli.js vercel demo                          # bundled fictional team, no account, no network
+node dist/cli.js vercel --from my-usage.json --json   # your own snapshot, typed in from the Usage page
+```
+
+Snapshot schema, price list (retrieved 2026-12-02) and limits: [docs/vercel.md](docs/vercel.md).
+
 ## Privacy and security
 
 - **Runs locally.** The only network peer is the PostHog host you choose (live mode), or the Sentry host for `frumo sentry --org`. Demo and offline modes (including `frumo sentry demo`) make no network requests. There is no telemetry, no analytics and no update check.
@@ -383,6 +400,7 @@ Usage
   frumo --print-queries                   Show every HogQL query frumo can run, then exit
   frumo sentry demo                       Sentry bill audit on bundled fictional data (preview)
   frumo sentry --org <slug>               Live, read-only Sentry audit; see "frumo sentry --help"
+  frumo vercel demo                       Vercel bill prototype on fictional data (unofficial, fixture-only)
 
 Live mode
   FRUMO_API_KEY              Personal API key (env var only; never pass it as an argument)

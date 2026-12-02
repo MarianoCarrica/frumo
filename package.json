@@ -33,6 +33,7 @@
     "dist",
     "fixtures/demo-snapshot.json",
     "fixtures/sentry-demo-snapshot.json",
+    "fixtures/vercel-demo-snapshot.json",
     "README.md",
     "LICENSE"
   ],

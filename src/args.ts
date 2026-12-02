@@ -49,6 +49,7 @@ Usage
   frumo --print-queries                   Show every HogQL query frumo can run, then exit
   frumo sentry demo                       Sentry bill audit on bundled fictional data (preview)
   frumo sentry --org <slug>               Live, read-only Sentry audit; see "frumo sentry --help"
+  frumo vercel demo                       Vercel bill prototype on fictional data (unofficial, fixture-only)
 
 Live mode
   ${API_KEY_ENV.padEnd(27)}Personal API key (env var only; never pass it as an argument)
@@ -132,7 +133,9 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
     throw new UsageError(
       command === 'sentry'
         ? 'Put "sentry" first, e.g. "frumo sentry demo" or "frumo sentry --org <slug>".'
-        : `Unknown command "${command}". Commands: demo, audit (default), queries, sentry, help.`,
+        : command === 'vercel'
+          ? 'Put "vercel" first, e.g. "frumo vercel demo" or "frumo vercel --from <snapshot.json>".'
+          : `Unknown command "${command}". Commands: demo, audit (default), queries, sentry, vercel, help.`,
     );
   }
 
