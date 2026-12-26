@@ -1,5 +1,7 @@
 # frumo
 
+**Frumo is no longer supported.** As of 3 December 2026 there is no support and no new work on Frumo: no bug fixes, no new features, and issues and pull requests are not monitored. The code stays public under the MIT licence for anyone who wants to use it, as it is, or fork it.
+
 **Find what's driving your PostHog bill and get ready-to-paste fixes, each with a dollar estimate.**
 A free, open-source, read-only CLI that runs on your own machine. Built for PostHog, not affiliated.
 Website and waitlist: [frumo.marianoventures.com](https://frumo.marianoventures.com/?ref=github)
